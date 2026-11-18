@@ -3,6 +3,7 @@ package com.algebraquest.backend
 import kotlinx.serialization.Serializable
 
 // ---------- Contenido (worlds.json) ----------
+// Pruba examen Kevin Gabriel Ramirez Vargas
 @Serializable data class Teoria(val definicion: String, val ejemplo: String)
 @Serializable data class Pregunta(
     val tipo: String, val enunciado: String, val opciones: List<String>,
