@@ -22,19 +22,26 @@ private data class Persisted(
     val players: Map<String, PlayerState> = emptyMap(),
     val log: List<AnswerLogEntry> = emptyList(),
     val devices: Map<String, List<String>> = emptyMap(),
+    /** Alumnos registrados desde la app (sin contraseña: su hash vive en la tabla user_passwords). */
+    val registered: List<StoredUser> = emptyList(),
 )
 
 /** Estado del juego: jugadores, bitácora de respuestas, dispositivos biométricos y sesiones. */
-class GameStore(val users: List<StoredUser>, val worlds: List<Mundo>, private val file: File? = null) {
+class GameStore(private val baseUsers: List<StoredUser>, val worlds: List<Mundo>, private val file: File? = null) {
     companion object {
         const val DB_KEY = "game_state"
         const val SESSION_MS = 8L * 60 * 60 * 1000
         const val LIFE_COST_XP = 25
         val TROPHY_PRICES = mapOf("bronce" to 50, "plata" to 100, "oro" to 180, "campeon" to 300)
         private val json = Json { ignoreUnknownKeys = true; prettyPrint = true; encodeDefaults = true }
+        private val USERNAME_REGEX = Regex("^[A-Za-z0-9_.-]{3,20}$")
+        const val MIN_PASSWORD = 8
     }
 
     private val lock = Any()
+    private val registered = java.util.concurrent.CopyOnWriteArrayList<StoredUser>()
+    /** Usuarios del sistema: los de users.json más los alumnos registrados desde la app. */
+    val users: List<StoredUser> get() = baseUsers + registered
     private val players = LinkedHashMap<String, PlayerState>()
     private val log = ArrayList<AnswerLogEntry>()
     private val devices = HashMap<String, MutableSet<String>>() // username -> hashes de device tokens
@@ -48,6 +55,7 @@ class GameStore(val users: List<StoredUser>, val worlds: List<Mundo>, private va
             runCatching { json.decodeFromString<Persisted>(it) }.getOrNull()?.let { p ->
                 players.putAll(p.players); log.addAll(p.log)
                 p.devices.forEach { (u, h) -> devices[u] = h.toMutableSet() }
+                registered.addAll(p.registered.filter { r -> baseUsers.none { b -> b.username.equals(r.username, ignoreCase = true) } })
             }
         }
     }
@@ -55,7 +63,7 @@ class GameStore(val users: List<StoredUser>, val worlds: List<Mundo>, private va
     private fun save() {
         val text = json.encodeToString(
             Persisted.serializer(),
-            Persisted(players.toMap(), log.toList(), devices.mapValues { it.value.toList() })
+            Persisted(players.toMap(), log.toList(), devices.mapValues { it.value.toList() }, registered.toList())
         )
         // Base de datos en Railway (persistente); el archivo queda como respaldo local
         if (DatabaseFactory.isConnected && DatabaseFactory.save(DB_KEY, text)) return
@@ -72,9 +80,33 @@ class GameStore(val users: List<StoredUser>, val worlds: List<Mundo>, private va
         val ok = if (override != null) {
             MessageDigest.isEqual(override.toByteArray(), sha256(password).toByteArray())
         } else {
-            MessageDigest.isEqual(u.password.toByteArray(), password.toByteArray())
+            u.password.isNotEmpty() && MessageDigest.isEqual(u.password.toByteArray(), password.toByteArray())
         }
         return if (ok) u else null
+    }
+
+    /** Registro público: SIEMPRE crea una cuenta con rol ALUMNO. La contraseña se guarda como hash en Postgres. */
+    fun registerStudent(username: String, displayName: String, password: String): StoredUser = synchronized(lock) {
+        val clean = username.trim()
+        if (!USERNAME_REGEX.matches(clean)) {
+            throw ApiException(HttpStatusCode.BadRequest, "El usuario debe tener de 3 a 20 caracteres (letras, números, . _ -)")
+        }
+        val name = displayName.trim().ifEmpty { clean }
+        if (name.length > 20) throw ApiException(HttpStatusCode.BadRequest, "El nombre debe tener máximo 20 caracteres")
+        if (password.length < MIN_PASSWORD) {
+            throw ApiException(HttpStatusCode.BadRequest, "La contraseña debe tener al menos $MIN_PASSWORD caracteres")
+        }
+        if (users.any { it.username.equals(clean, ignoreCase = true) }) {
+            throw ApiException(HttpStatusCode.Conflict, "El usuario ya existe")
+        }
+        if (!DatabaseFactory.isConnected || !DatabaseFactory.setPasswordHash(clean, sha256(password))) {
+            throw ApiException(HttpStatusCode.ServiceUnavailable, "No se pudo guardar la cuenta en la base de datos")
+        }
+        val user = StoredUser(clean, "", name, ROLE_ALUMNO)
+        registered.add(user)
+        players[clean] = PlayerState(clean, name)
+        save()
+        user
     }
 
     /** Cambia la contraseña en el servidor y cierra las sesiones abiertas de ese usuario. */

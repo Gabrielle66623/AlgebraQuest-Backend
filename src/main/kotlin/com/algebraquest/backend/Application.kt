@@ -3,6 +3,7 @@ package com.algebraquest.backend
 import io.ktor.http.*
 import io.ktor.server.application.*
 import io.ktor.server.engine.*
+import io.ktor.server.http.content.*
 import io.ktor.server.netty.*
 import io.ktor.server.plugins.cors.routing.*
 import io.ktor.server.plugins.contentnegotiation.*
@@ -74,6 +75,17 @@ fun Application.module(dataFile: File? = File(System.getenv("DATA_FILE") ?: "dat
     }
 
     routing {
+        // Interfaz Web (Kotlin/Wasm) servida por este mismo servicio de Railway: src/main/resources/web
+        staticResources("/", "web") {
+            contentType { url ->
+                when (url.path.substringAfterLast('.', "").lowercase()) {
+                    "wasm" -> ContentType("application", "wasm")
+                    "mjs" -> ContentType.Application.JavaScript
+                    else -> null
+                }
+            }
+        }
+
         // A-01: Verifica que el servidor Ktor (Netty en el puerto 8080) esté activo
         get("/health") { call.respond(mapOf("status" to "ok", "service" to "AlgebraQuest Backend")) }
 
@@ -130,6 +142,7 @@ fun Application.module(dataFile: File? = File(System.getenv("DATA_FILE") ?: "dat
         gameProgressRoutes(store)
         rankingRoutes(store)
         passwordRoutes(store)
+        registerRoutes(store)
 
         // ---------------- Panel de Administrador ----------------
         get("/admin/overview") {
